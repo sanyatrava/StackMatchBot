@@ -72,10 +72,10 @@ async def check_vacancies(bot: Bot, http_session: aiohttp.ClientSession) -> list
                 # отправка уведомления пользователю
                 if top5_vac:
                     notification_text = (
-                        "🎯 <b>Ежедневный подбор</b>\n\n"
+                        "📌 <b>Ежедневный подбор</b>\n\n"
                         "<blockquote>"
-                        "👋 Привет! Я проанализировал свежие обновления на HeadHunter "
-                        "и нашёл <b>5 вакансий</b>, идеально подходящих для вас.\n\n"
+                        "Я проанализировал свежие обновления на HeadHunter "
+                        "и нашёл <b>5 вакансий</b>, подходящих под ваши фильтры"
                         "</blockquote>"
                     )
 

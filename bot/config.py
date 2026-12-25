@@ -46,8 +46,8 @@ def load_config() -> Config:
         settings_path = Path(__file__).resolve().parents[1] / "settings.toml"
     if not settings_path.exists():
         raise FileNotFoundError(
-            "settings.toml not found. Copy settings.example.toml to settings.toml "
-            "or set STACKMATCH_SETTINGS."
+            "Файл settings.toml не найден. Скопируйте settings.example.toml в settings.toml "
+            "или задайте STACKMATCH_SETTINGS"
         )
     with settings_path.open("rb") as f:
         data = tomllib.load(f)

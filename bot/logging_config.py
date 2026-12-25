@@ -68,7 +68,7 @@ def setup_logging(log_level: str = "INFO") -> None:
     structlog.configure(
         processors=shared_processors
         + [
-            # Этот процессор — мост между structlog и стандартным logging
+            # Этот процессор - мост между structlog и стандартным logging
             structlog.stdlib.ProcessorFormatter.wrap_for_formatter,
         ],
         wrapper_class=structlog.stdlib.BoundLogger,

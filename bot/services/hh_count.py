@@ -2,7 +2,7 @@
 Живой счётчик «сколько вакансий найдётся по этим фильтрам».
 
 hh в ответе на поиск всегда отдаёт поле `found` (общее число совпадений), поэтому
-достаточно одного лёгкого запроса с per_page=1 — карточки вакансий не качаем.
+достаточно одного лёгкого запроса с per_page=1 - карточки вакансий не качаем.
 
 Защита от тормозов: короткий таймаут и TTL-кэш. Если hh не ответил за пару секунд,
 панель всё равно открывается (просто без числа), а повторный клик по тем же фильтрам
@@ -48,7 +48,7 @@ async def count_found(
     access_token: str,
     params: dict[str, Any],
 ) -> int | None:
-    """Возвращает `found` или None, если hh не ответил / ответил ошибкой. Исключений не бросает."""
+    """Возвращает `found` или None, если hh не ответил / ответил ошибкой. Исключений не бросает"""
     flat = _flatten({k: v for k, v in params.items() if k not in ("page", "per_page")})
     cache_key = tuple(sorted(flat))
 
@@ -88,7 +88,7 @@ def make_counter(
     access_token: str,
     area_of: Callable[[str], int | str | None] | None = None,
 ) -> Callable[[SearchFilters], Awaitable[int | None]]:
-    """Склеивает домен и hh: SearchFilters -> число вакансий. Именно это передаётся в relax_hints."""
+    """Склеивает домен и hh: SearchFilters -> число вакансий. Именно это передаётся в relax_hints"""
 
     async def counter(flt: SearchFilters) -> int | None:
         return await count_found(http_session, access_token, flt.to_hh_params(area_of=area_of))

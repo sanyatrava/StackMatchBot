@@ -7,6 +7,28 @@ from bot.db.models import ActionType, User, VacancyAction
 logger = structlog.get_logger(__name__)
 
 
+def _compact_vacancy(vacancy: dict) -> dict:
+    """Оставляет поля вакансии, которые нужны для карточки избранного."""
+    fields = (
+        "id",
+        "name",
+        "alternate_url",
+        "employer",
+        "area",
+        "salary",
+        "experience",
+        "employment",
+        "schedule",
+        "work_format",
+        "description",
+        "snippet",
+        "key_skills",
+        "published_at",
+        "accredited_it_employer",
+    )
+    return {key: vacancy[key] for key in fields if key in vacancy}
+
+
 async def add_vacancy_action(
     session: AsyncSession,
     tg_id: int,
@@ -28,7 +50,7 @@ async def add_vacancy_action(
     try:
         db_action = ActionType(action)
     except ValueError:
-        raise ValueError(f"Unknown vacancy action: {action!r}") from None
+        raise ValueError(f"Неизвестное действие с вакансией: {action!r}") from None
 
     try:
         new_action = VacancyAction(
@@ -37,6 +59,7 @@ async def add_vacancy_action(
             action=db_action,
             vacancy_title=vacancy.get("name"),
             vacancy_url=vacancy.get("alternate_url"),
+            vacancy_data=_compact_vacancy(vacancy),
         )
         session.add(new_action)
 
@@ -59,11 +82,7 @@ async def add_vacancy_action(
 
     except Exception:
         await session.rollback()
-        import traceback
-
-        logger.info("!! ОШИБКА !!")
-
-        traceback.print_exc()
+        logger.exception("Не удалось сохранить действие с вакансией")
         return False
 
 
@@ -94,18 +113,17 @@ async def get_favorite_vac(session: AsyncSession, tg_id: int) -> list:
     db_user_id = user_result.scalar_one_or_none()
 
     if not db_user_id:
-        return {}
+        return []
 
     vac_action = (
         select(VacancyAction)
         .where(VacancyAction.user_id == db_user_id)
         .where(VacancyAction.action == ActionType.LIKE)
+        .order_by(VacancyAction.created_at.desc(), VacancyAction.id.desc())
     )
     vac_act_res = await session.execute(vac_action)
 
     favorite_vac = vac_act_res.scalars().all()
-
-    print(favorite_vac)
 
     return favorite_vac
 
@@ -145,7 +163,5 @@ async def get_last_vacancy_check(session: AsyncSession, tg_id: int):
     last_vacancy_check_res = await session.execute(last_vacancy_check_select)
 
     last_vacancy_check = last_vacancy_check_res.scalar_one()
-
-    print(last_vacancy_check)
 
     return last_vacancy_check

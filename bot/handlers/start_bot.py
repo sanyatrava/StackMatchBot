@@ -2,140 +2,88 @@ import aiohttp
 import structlog
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
-from aiogram.types import (
-    CallbackQuery,
-    Message,
-)
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.config import load_config
 from bot.db.repos.repo_user import save_user
 from bot.handlers.filters import show_filters
 from bot.handlers.find_vacancies import finder
 from bot.handlers.vac_history import show_all_history_messages
 from bot.services.main_menu import send_main_menu
+from bot.services.navigation import MENU, remember_screen, reply_keyboard
 from bot.services.send_daily_vac import check_vacancies
 
 logger = structlog.get_logger(__name__)
-
-
-config = load_config()
-
-
 router = Router(name="start")
 
 
 @router.message(CommandStart())
-async def start(message: Message, session: AsyncSession) -> None:
-    logger.info(
-        "user_start_bot",
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        command="/start",
-    )
-
-    await send_main_menu(message, session, edit=False)
-
+@router.message(F.text.in_({MENU, "Меню", "В меню"}))
+async def start(message: Message, session: AsyncSession, state: FSMContext) -> None:
+    """Открывает главное меню из любого раздела"""
     await save_user(
         session=session,
         tg_id=message.from_user.id,
         username=message.from_user.username,
         name=message.from_user.first_name,
     )
-
+    await send_main_menu(message, session, state)
 
 
 @router.message(Command("test"))
-async def for_tests(message: Message, session: AsyncSession):
-    # from bot.services.to_hhApi import HHAPI
-    # # await HHAPI.full_vacanci_id(vac_id=134916211, access_token=config.access_token.access_token, session= AsyncSession)
-    # user = await get_user(session, message.from_user.id)
-    # print(user.liked)
-    # print(user.disliked)
-    await check_vacancies(config.bot.token)
+async def for_tests(message: Message, http_session: aiohttp.ClientSession):
+    """Запускает ручную проверку ежедневной рассылки"""
+    await check_vacancies(bot=message.bot, http_session=http_session)
 
 
-from aiogram.fsm.context import FSMContext
-from sqlalchemy.ext.asyncio import AsyncSession
-
-
-# Мост для кнопки "Найти вакансии"
 @router.callback_query(F.data == "start_search_vacancies")
 async def callback_start_search(
-    callback: CallbackQuery, session: AsyncSession, state: FSMContext, http_session: aiohttp.ClientSession
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext,
+    http_session: aiohttp.ClientSession,
 ):
     await callback.answer()
-    await finder(
-        message=callback.message,
-        session=session,
-        state=state,
-        tg_id=callback.from_user.id,
-        http_session=http_session
-    )
+    await finder(callback.message, session, http_session, state, callback.from_user.id)
 
 
-# Мост для кнопки "Избранное"
 @router.callback_query(F.data == "menu_open_history")
-async def callback_open_history(callback: CallbackQuery, session: AsyncSession):
+async def callback_open_history(
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext,
+    http_session: aiohttp.ClientSession,
+):
     await callback.answer()
-
     await show_all_history_messages(
-        message=callback.message, session=session, tg_id=callback.from_user.id
+        callback.message, session, state, callback.from_user.id, http_session
     )
 
 
-# Мост для кнопки "Фильтры"
 @router.callback_query(F.data == "menu_open_filters")
 async def callback_open_filters(
-    callback: CallbackQuery,
-    session: AsyncSession,
-    state: FSMContext,
+    callback: CallbackQuery, session: AsyncSession, state: FSMContext,
     http_session: aiohttp.ClientSession,
 ):
     await callback.answer()
+    await show_filters(callback.message, state, session, callback.from_user.id, http_session)
 
-    await show_filters(
-        message=callback.message,
-        state=state,
-        session=session,
-        tg_id=callback.from_user.id,
-        http_session=http_session,
+
+async def _show_help(message: Message, state: FSMContext) -> None:
+    """Показывает временную заглушку раздела помощи"""
+    sent = await message.answer(
+        "❔ <b>Раздел помощи</b>\n\n",
+        parse_mode="HTML",
+        reply_markup=reply_keyboard([MENU]),
     )
+    await remember_screen(message, sent, state)
+    await state.clear()
+    await state.update_data(screen_id=sent.message_id)
 
 
-@router.callback_query(F.data == "menu_quick_it")
-async def callback_quick_it(
-    callback: CallbackQuery,
-    session: AsyncSession,
-    state: FSMContext,
-    http_session: aiohttp.ClientSession,
-):
-    """Открывает пресеты из главного меню, не навязывая IT-фильтр автоматически."""
-    await callback.answer()
-    await show_filters(
-        message=callback.message,
-        state=state,
-        session=session,
-        tg_id=callback.from_user.id,
-        http_session=http_session,
-        initial_view="presets",
-    )
-
-
-# Мост для кнопки "Справка"
 @router.callback_query(F.data == "menu_open_help")
-async def callback_open_help(callback: CallbackQuery):
+async def callback_open_help(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
-    help_text = (
-        "❓ **Справка по боту:**\n\n"
-        "1. Используйте команду /show_filters чтобы задать базовые параметры.\n"
-        "2. Команда /finder включает режим 'Тиндера'.\n"
-        "3. Кнопка 'Лайк' обучает бота продвигать вакансии с такими тегами вверх.\n"
-        "4. Кнопка 'Скип' штрафует схожие технологии и опускает вакансии в конец ленты."
-    )
-    await callback.message.answer(help_text, parse_mode="Markdown")
+    await _show_help(callback.message, state)
 
 
 @router.message(Command("help"))
-async def help(message: Message) -> None:
-    await message.answer("доступные команды........")
+async def help(message: Message, state: FSMContext) -> None:
+    await _show_help(message, state)

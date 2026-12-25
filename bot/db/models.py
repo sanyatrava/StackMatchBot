@@ -22,8 +22,7 @@ class Base(DeclarativeBase):
     pass
 
 
-# PostgreSQL uses JSONB in production. SQLite is used by the unit-test suite
-# and has no JSONB compiler, so use its JSON equivalent there.
+# В production используется JSONB. Для тестов на SQLite нужен совместимый JSON.
 JSON_DATA = JSONB().with_variant(JSON(), "sqlite")
 
 
@@ -66,7 +65,7 @@ class User_notification(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
-    # ForeignKey идёт ВТОРЫМ аргументом mapped_column, тип колонки — первым
+    # ForeignKey идёт ВТОРЫМ аргументом mapped_column, тип колонки - первым
     tg_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("users.tg_id", ondelete="CASCADE", name="fk_user_notification_tg_id"),
@@ -128,6 +127,9 @@ class VacancyAction(Base):
 
     vacancy_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     vacancy_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    vacancy_data: Mapped[dict | None] = mapped_column(
+        JSON_DATA, nullable=True, server_default=text("'{}'")
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

@@ -20,7 +20,7 @@ class CityMapper:
 
     @classmethod
     async def load_cities(cls, http_session: aiohttp.ClientSession):
-        """Загружает справочник городов с hh.ru через общую сессию."""
+        """Загружает справочник городов с hh.ru через общую сессию"""
         url = "https://api.hh.ru/areas"
         async with http_session.get(url) as resp:
             data = await resp.json()
@@ -56,7 +56,7 @@ class CityMapper:
 
     @classmethod
     def search_cities(cls, query: str, limit: int = 10) -> list[str]:
-        """Умный поиск городов с приоритетом точного совпадения."""
+        """Умный поиск городов с приоритетом точного совпадения"""
         query = query.lower().strip()
         if not query or query == ".":
             return []
@@ -87,5 +87,5 @@ class CityMapper:
 
     @classmethod
     def get_city_id(cls, city_name: str) -> str | None:
-        """Возвращает ID города по его названию."""
+        """Возвращает ID города по его названию"""
         return cls._city_id_map.get(city_name.lower())

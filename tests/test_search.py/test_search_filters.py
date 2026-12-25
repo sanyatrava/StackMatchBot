@@ -170,7 +170,8 @@ class ParseSalaryTests(unittest.TestCase):
             "от 150к": (150_000, None),
             "до 300 000": (None, 300_000),
             "100к - 200к": (100_000, 200_000),
-            "70 000 – 120 000": (70_000, 120_000),
+            "70 000 - 120 000": (70_000, 120_000),
+            "70 000 \u2013 120 000": (70_000, 120_000),
             "70000-120000": (70_000, 120_000),
             "от 70000 до 120000": (70_000, 120_000),
             "1.5к": (1_500, None),
@@ -223,7 +224,7 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(SearchFilters(salary_from=150_000).salary_text(), "от 150\u00a0000 ₽")
         self.assertEqual(SearchFilters(salary_to=9, currency="USD").salary_text(), "до 9 $")
         self.assertEqual(
-            SearchFilters(salary_from=1, salary_to=2, currency="EUR").salary_text(), "1 – 2 €"
+            SearchFilters(salary_from=1, salary_to=2, currency="EUR").salary_text(), "1 - 2 €"
         )
 
 
@@ -236,7 +237,7 @@ class PresetTests(unittest.TestCase):
         self.assertIn("FastAPI", out.user_tech_stack)
 
     def test_all_presets_use_valid_options(self):
-        # если кто-то опечатается в пресете, from_dict молча выкинет опцию — ловим это тут
+        # если кто-то опечатается в пресете, from_dict молча выкинет опцию - ловим это тут
         for p in PRESETS:
             with self.subTest(preset=p.key):
                 flt = p.apply(SearchFilters())

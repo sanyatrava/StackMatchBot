@@ -3,6 +3,7 @@ import asyncio
 import aiohttp
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.types import BotCommand, BotCommandScopeDefault
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
@@ -47,7 +48,7 @@ async def main():
     config = load_config()
 
     async with aiohttp.ClientSession() as http_session:
-        dp = Dispatcher()
+        dp = Dispatcher(events_isolation=SimpleEventIsolation())
 
         dp.workflow_data["http_session"] = http_session
 

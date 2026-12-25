@@ -70,4 +70,4 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
 
     except Exception:
         traceback.print_exc()
-        await message.answer("❌ Произошла ошибка при загрузке истории.")
+        await message.answer("Произошла ошибка при загрузке истории")
