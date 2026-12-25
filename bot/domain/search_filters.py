@@ -1,16 +1,16 @@
 """
 Доменный слой: поисковые фильтры вакансий.
 
-Ничего не знает про aiogram, SQLAlchemy и aiohttp — только чистый Python.
+Ничего не знает про aiogram, SQLAlchemy и aiohttp - только чистый Python.
 Поэтому всё здесь тестируется без бота и без базы (см. tests/test_search_filters.py).
 
 Главные идеи:
-  * SearchFilters — неизменяемый value object. Вместо `filters["exp"].append(...)`
-    в словаре из FSM (откуда берутся баги с рассинхроном) — `flt.toggle("exp", "Без опыта")`,
+  * SearchFilters - неизменяемый value object. Вместо `filters["exp"].append(...)`
+    в словаре из FSM (откуда берутся баги с рассинхроном) - `flt.toggle("exp", "Без опыта")`,
     который возвращает НОВЫЙ объект.
   * Хранение в БД не меняется: to_dict()/from_dict() дают тот же JSON, что и раньше
     (ключи user_tech_stack, strict_stack_filter, exp, ...), старые записи читаются без миграции.
-  * Все справочники (опыт, график, формат) описаны один раз декларативно —
+  * Все справочники (опыт, график, формат) описаны один раз декларативно -
     из них же строится и UI, и запрос к hh. Новый фильтр = несколько строк.
 """
 
@@ -65,7 +65,7 @@ SCHEDULE = ChoiceSpec(
 )
 
 # ВАЖНО: раньше в API уходил только "Удалённо" (как schedule=remote), остальные форматы
-# молча игнорировались. Это поведение сохранено. Чтобы включить остальные — найди
+# молча игнорировались. Это поведение сохранено. Чтобы включить остальные - найди
 # параметр в https://api.hh.ru/openapi/redoc и впиши, например:
 #     Option("Гибрид", "HYBRID", hh_param="work_format")
 # Больше ничего менять не нужно: UI и запрос подхватят сами.
@@ -113,7 +113,7 @@ RELAX_ORDER = (
 CURRENCIES = ("RUR", "USD", "EUR")
 CURRENCY_SIGN = {"RUR": "₽", "USD": "$", "EUR": "€"}
 
-# Старые версии виджета «исключить» могли писать в другой ключ — читаем все варианты.
+# Старые версии виджета «исключить» могли писать в другой ключ - читаем все варианты.
 _EXCLUDE_KEYS = ("exclude_key_words", "exclude_keywords", "exclude")
 
 MAX_ITEMS = 30
@@ -302,7 +302,7 @@ class SearchFilters:
     def salary_text(self) -> str:
         sign = CURRENCY_SIGN.get(self.currency, self.currency)
         if self.salary_from and self.salary_to:
-            return f"{format_int(self.salary_from)} – {format_int(self.salary_to)} {sign}"
+            return f"{format_int(self.salary_from)} - {format_int(self.salary_to)} {sign}"
         if self.salary_from:
             return f"от {format_int(self.salary_from)} {sign}"
         if self.salary_to:
@@ -365,7 +365,7 @@ class SearchFilters:
         area_of: Callable[[str], int | str | None] | None = None,
     ) -> dict[str, Any]:
         """
-        area_of — функция «название города -> id региона hh» (CityMapper.get_city_id).
+        area_of - функция «название города -> id региона hh» (CityMapper.get_city_id).
         Передаётся снаружи, чтобы домен не зависел от инфраструктуры.
         """
         params: dict[str, Any] = {}
@@ -413,11 +413,11 @@ _SALARY_NUMBER = re.compile(
 
 def parse_salary(text: str) -> tuple[int | None, int | None]:
     """
-    '150000' | 'от 150к' | 'до 300 000' | '100к - 200к' | '70 000 – 120 000'
+    '150000' | 'от 150к' | 'до 300 000' | '100к - 200к' | '70 000 - 120 000'
     -> (salary_from, salary_to)
     """
     t = (text or "").lower().replace("\u00a0", " ")
-    t = re.sub(r"[–—−]", "-", t)
+    t = re.sub(r"[\u2013\u2014\u2212-]", "-", t)
 
     numbers: list[int] = []
     for m in _SALARY_NUMBER.finditer(t):
@@ -471,7 +471,7 @@ class Preset:
     exclude: tuple[str, ...] = ()
 
     def apply(self, flt: SearchFilters) -> SearchFilters:
-        """Меняет «профессиональную» часть, а город, зарплату и валюту оставляет."""
+        """Меняет «профессиональную» часть, а город, зарплату и валюту оставляет"""
         return replace(
             flt,
             specialization=self.specialization,
@@ -504,6 +504,21 @@ PRESETS: tuple[Preset, ...] = (
         ("Python", "Pytest", "Selenium", "SQL", "Postman"),
         ("от 1 до 3",),
     ),
+    Preset(
+        "devops", "DevOps инженер", "DevOps инженер",
+        ("Docker", "Kubernetes", "Linux", "Terraform", "Git"),
+        ("от 1 до 3", "от 3 до 6"),
+    ),
+    Preset(
+        "data_analyst", "Аналитик данных", "Аналитик данных",
+        ("SQL", "Python", "Pandas", "Power BI", "Excel"),
+        ("от 1 до 3",),
+    ),
+    Preset(
+        "java_backend", "Java Backend", "Java разработчик",
+        ("Java", "Spring Boot", "PostgreSQL", "Docker", "Git"),
+        ("от 1 до 3", "от 3 до 6"),
+    ),
 )
 
 
@@ -517,7 +532,7 @@ async def relax_hints(
 ) -> list[tuple[str, int]]:
     """
     Для каждого заданного фильтра считает, сколько вакансий было бы БЕЗ него,
-    и возвращает [(ключ_фильтра, сколько_станет)] только там, где результат > 0.
+    и возвращает [(ключ_фильтра, сколько_станет)] только там, где результат > 0
 
     counter инжектится снаружи
     """

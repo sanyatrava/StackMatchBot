@@ -23,6 +23,7 @@ dependencies = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 asyncio_mode = "auto"
+markers = ["integration: tests that require live external services"]
 
 
 [tool.ruff]

@@ -1,381 +1,181 @@
-import traceback
+from html import escape
 
 import aiohttp
 import structlog
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    InputRichMessage,
-    Message,
-)
+from aiogram.types import InputRichMessage, Message, ReplyKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import load_config
-from bot.db.repos.repo_user import get_user, save_user
+from bot.db.repos.repo_user import save_user
 from bot.db.repos.repo_vacancies import add_vacancy_action
+from bot.services.navigation import MENU, delete_message, remember_screen, reply_keyboard
 from bot.services.to_hhApi import HHAPI, filters_to_params_hh_api
+from bot.services.vacancy_ranking import (
+    calculate_rating, load_details, load_rating_profile, rank_candidates,
+)
 
 config = load_config()
-
 logger = structlog.get_logger(__name__)
-
 router = Router(name="find_vacancies")
+
+LIKE = "❤️ Лайк"
+SKIP = "❌ Скип"
+PREV = "⬅️ Назад"
+NEXT = "➡️ Далее"
+CHANGE_FILTERS = "⚙️ Изменить фильтры"
 
 
 class VacancySearch(StatesGroup):
     browsing = State()
+    finished = State()
 
 
-def get_vacancy_keyboard(id_vac: str) -> InlineKeyboardMarkup:
-    # Возвращаем полноценную клавиатуру с кнопкой "Назад", "Далее" и реакциями
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="❤️ Лайк", callback_data=f"like_{id_vac}"),
-                InlineKeyboardButton(text="❌ Скип", callback_data=f"skip_{id_vac}"),
-            ],
-            [
-                InlineKeyboardButton(text="⏪ Назад", callback_data="prev_vacancy"),
-                InlineKeyboardButton(text="➡️ Далее", callback_data="next_vacancy"),
-            ],
-            [
-                InlineKeyboardButton(
-                    text="Отмена", callback_data="cancel_vacancy_menu"
-                ),
-            ],
-        ]
-    )
-    return keyboard
+def get_vacancy_keyboard() -> ReplyKeyboardMarkup:
+    """Собирает клавиатуру управления лентой"""
+    return reply_keyboard([LIKE, SKIP], [PREV, NEXT], [MENU])
 
 
 async def render_vacancy_card(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-    http_session: aiohttp.ClientSession,
-    target_index: int,
-    vacancies: list,
+    message: Message, state: FSMContext, target_index: int, vacancies: list,
 ):
     current_vac = vacancies[target_index]
-    vac_score = current_vac.get("calculated_score", 0)
-
-    # Генерируем карточку
     vac_data = await HHAPI.format_vacancies(
-        current_vac, score=vac_score, http_session=http_session
+        current_vac, score=current_vac.get("calculated_score")
     )
+    page_info = f"Вакансия {target_index + 1} из {len(vacancies)}"
+    url = escape(str(vac_data.get("url") or "https://hh.ru"), quote=True)
+    rich_message = InputRichMessage(html=(
+        vac_data["html_content"]
+        + f"<footer>{page_info}</footer>"
+        + f"<p><a href='{url}'>Открыть вакансию на hh.ru</a></p>"
+    ))
+    sent = await message.answer_rich(
+        rich_message=rich_message, reply_markup=get_vacancy_keyboard(),
+    )
+    await remember_screen(message, sent, state)
+    await state.update_data(current_index=target_index, vacancies=vacancies)
+    return sent
 
-    page_info = f"🗂 Вакансия {target_index + 1} из {len(vacancies)}"
-    html_with_counter = vac_data["html_content"] + f"<br><footer>{page_info}</footer>"
-    rich_message = InputRichMessage(html=html_with_counter)
 
-    try:
-        if message.from_user.is_bot:
-            await message.edit_text(
-                rich_message=rich_message,
-                reply_markup=get_vacancy_keyboard(vac_data["id_vac"]),
-            )
-        else:
-            await message.answer_rich(
-                rich_message=rich_message,
-                reply_markup=get_vacancy_keyboard(vac_data["id_vac"]),
-            )
-    except Exception:
-        traceback.print_exc()
+async def _load_page(session, http_session, tg_id, page, profile):
+    """Загружает страницу и сортирует вакансии по рейтингу"""
+    params = await filters_to_params_hh_api(tg_id, session, page=page)
+    response = await HHAPI.search_vacancies(
+        params, config.access_token.access_token, session, http_session, tg_id,
+    )
+    items = response.get("items", [])
+    return rank_candidates(items, profile)
+
+
+async def _next_matching(session, http_session, tg_id, page, profile,
+                         vacancies, index):
+    """Ищет следующую подходящую вакансию и считает рейтинг по полным данным"""
+    while True:
+        if index >= len(vacancies):
+            page += 1
+            items = await _load_page(session, http_session, tg_id, page, profile)
+            if not items:
+                return None, page
+            known_ids = {str(vac["id"]) for vac in vacancies}
+            vacancies.extend(vac for vac in items if str(vac["id"]) not in known_ids)
+            if index >= len(vacancies):
+                continue
+
+        vacancy = vacancies[index]
+        await load_details(vacancy, http_session)
+        if calculate_rating(vacancy, profile).eligible:
+            return index, page
+        # Не оставляем отклонённую строгим фильтром карточку в истории
+        vacancies.pop(index)
+
+
+async def _finish(message: Message, state: FSMContext, text: str):
+    """Показывает экран завершения поиска с доступными действиями"""
+    sent = await message.answer(text, reply_markup=reply_keyboard([CHANGE_FILTERS], [MENU]))
+    await remember_screen(message, sent, state)
+    await state.set_state(VacancySearch.finished)
 
 
 @router.message(Command("finder"))
 async def finder(
-    message: Message,
-    session: AsyncSession,
-    http_session: aiohttp.ClientSession,
-    state: FSMContext,
-    tg_id: int | None = None,
+    message: Message, session: AsyncSession, http_session: aiohttp.ClientSession,
+    state: FSMContext, tg_id: int | None = None,
 ):
     try:
-        if tg_id is None:
-            tg_id = message.from_user.id
-
-        from bot.db.repos.repo_filters import get_user_filters
-
-        await save_user(session, tg_id, message.from_user.username)
-
-        db_filters = await get_user_filters(session, tg_id)
-        user_filters = db_filters or {}
-        await state.update_data(filters=user_filters)
-
-        params = await filters_to_params_hh_api(tg_id, session, page=0)
-        response = await HHAPI.search_vacancies(
-            params,
-            config.access_token.access_token,
-            session,
-            http_session=http_session,
-            tg_id=tg_id,
-        )
-
-        vacancies = response.get("items", [])
-        user = await get_user(session, tg_id)
-
-        if not vacancies:
-            await message.answer(
-                "По вашим фильтрам ничего не найдено. Попробуйте изменить стек или грейд. 🔍"
-            )
+        tg_id = tg_id or message.from_user.id
+        await save_user(session, tg_id)
+        profile = await load_rating_profile(session, tg_id)
+        vacancies = await _load_page(session, http_session, tg_id, 0, profile)
+        index, page = await _next_matching(
+            session, http_session, tg_id, 0, profile, vacancies, 0,
+        ) if vacancies else (None, 0)
+        if index is None:
+            await _finish(message, state, "🔎 По вашим фильтрам ничего не найдено\nПопробуйте изменить настройки поиска")
             return
-
-        filtered_vacancies = []
-        for vac in vacancies:
-            score = await HHAPI.personalize_score_safe(
-                vac,
-                user.skills or [],
-                user.disliked or [],
-                user.liked or [],
-                user_filters=user_filters,
-            )
-            if score != -999:
-                vac["calculated_score"] = score
-                filtered_vacancies.append(vac)
-
-        vacancies = filtered_vacancies
-
-        if not vacancies:
-            await message.answer(
-                "По вашим фильтрам ничего не найдено (вакансии отсеяны по стеку). 🔍"
-            )
-            return
-
-        vacancies.sort(key=lambda x: x.get("calculated_score", 0), reverse=True)
-
-        await state.update_data(vacancies=vacancies, current_index=0, api_page=0)
+        await render_vacancy_card(message, state, index, vacancies)
+        await state.update_data(api_page=page, last_seen_index=index)
         await state.set_state(VacancySearch.browsing)
-
-        await render_vacancy_card(message, state, session, http_session, 0, vacancies)
-
-    except Exception as e:
-        traceback.print_exc()
-        await logger.error(
-            error = traceback.print_exc()
-        )
+    except Exception:
+        logger.exception("Ошибка при запуске поиска вакансий")
+        await _finish(message, state, "Не удалось загрузить вакансии")
 
 
-@router.callback_query(VacancySearch.browsing)
+@router.message(VacancySearch.finished, F.text == CHANGE_FILTERS)
+async def change_filters(message: Message, state: FSMContext, session: AsyncSession,
+                         http_session: aiohttp.ClientSession):
+    from bot.handlers.filters import show_filters
+
+    await show_filters(message, state, session, http_session=http_session)
+
+
+@router.message(VacancySearch.browsing, F.text.in_({LIKE, SKIP, PREV, NEXT}))
 async def process_vacancy_action(
-    callback: CallbackQuery,
-    state: FSMContext,
-    session: AsyncSession,
+    message: Message, state: FSMContext, session: AsyncSession,
     http_session: aiohttp.ClientSession,
 ):
-    user_data = await state.get_data()
-    vacancies = user_data.get("vacancies", [])
-    current_index = user_data.get("current_index", 0)
-    tg_id = callback.from_user.id
-
-    # Подгружаем актуальные фильтры и юзера из БД при каждом действии
-    from bot.db.repos.repo_filters import get_user_filters
-
-    user_filters = await get_user_filters(session, tg_id) or {}
-    user = await get_user(session, tg_id)
-    await state.update_data(filters=user_filters)
-
-    # 1. ОБРАБОТКА ОТМЕНЫ
-    if callback.data == "cancel_vacancy_menu":
-        from bot.services.main_menu import send_main_menu
-
-        await callback.answer("Возврат в меню")
-        await state.clear()
-        await send_main_menu(event=callback, edit=True, session=session)
+    data = await state.get_data()
+    vacancies = data.get("vacancies", [])
+    index = data.get("current_index", 0)
+    tg_id = message.from_user.id
+    action = message.text
+    if not vacancies or not 0 <= index < len(vacancies):
+        await _finish(message, state, "Лента закончилась")
         return
 
-    # 2. ОБРАБОТКА КНОПКИ НАЗАД
-    if callback.data == "prev_vacancy":
-        await callback.answer()
-        new_index = current_index - 1
-        if new_index < 0:
-            await callback.answer("⏪ Это самая первая вакансия!", show_alert=True)
+    profile = await load_rating_profile(session, tg_id)
+
+    if action == PREV:
+        if index == 0:
+            await delete_message(message.bot, message.chat.id, message.message_id)
             return
-
-        # Пересчитываем скоринг для предыдущей вакансии на лету (если фильтры сменились)
-        prev_vac = vacancies[new_index]
-        score = await HHAPI.personalize_score_safe(
-            prev_vac,
-            user.skills or [],
-            user.disliked or [],
-            user.liked or [],
-            user_filters=user_filters,
-        )
-        prev_vac["calculated_score"] = score
-
-        await state.update_data(current_index=new_index)
-        await render_vacancy_card(
-            callback.message, state, session, http_session, new_index, vacancies
-        )
+        index -= 1
+        await load_details(vacancies[index], http_session)
+        calculate_rating(vacancies[index], profile)
+        await render_vacancy_card(message, state, index, vacancies)
         return
 
-    # 3. ОБРАБОТКА ЛАЙКОВ / СКИПОВ (Если это были они)
-    if callback.data.startswith("like_"):
-        await callback.answer("Добавлено в Избранное! ❤️")
-        vac_id = vacancies[current_index].get("id", "")
-        full_data = await HHAPI.full_vacancy_id(
-            vac_id, config.access_token.access_token, http_session
-        )
-        raw_skills = full_data.get("key_skills", [])
-        key_skills = await HHAPI.get_key_skills(raw_skills)
-        print(key_skills)
-        print("*" * 80 + "\n" + f"{tg_id}" + "*" * 80 + "\n")
-        await add_vacancy_action(
-            session, tg_id, vacancies[current_index], "like", key_skills
-        )
+    if action in {LIKE, SKIP}:
+        current = vacancies[index]
+        await load_details(current, http_session)
+        skills = await HHAPI.get_key_skills(current.get("key_skills") or [])
+        saved = await add_vacancy_action(session, tg_id, current, "like" if action == LIKE else "skip", skills)
+        if saved:
+            profile = await load_rating_profile(session, tg_id)
+            # Не меняем порядок уже показанных карточек, чтобы «Назад» работал предсказуемо
+            last_seen = max(index, data.get("last_seen_index", index))
+            vacancies[last_seen + 1:] = rank_candidates(vacancies[last_seen + 1:], profile)
 
-    elif callback.data.startswith("skip_"):
-        await callback.answer("Вакансия пропущена ❌")
-        vac_id = vacancies[current_index].get("id", "")
-        full_data = await HHAPI.full_vacancy_id(
-            vac_id, config.access_token.access_token, http_session
-        )
-        raw_skills = full_data.get("key_skills", [])
-        key_skills = await HHAPI.get_key_skills(raw_skills)
-        print(key_skills)
-        await add_vacancy_action(
-            session, tg_id, vacancies[current_index], "skip", key_skills
-        )
+    index, page = await _next_matching(
+        session, http_session, tg_id, data.get("api_page", 0), profile,
+        vacancies, index + 1,
+    )
+    if index is None:
+        await _finish(message, state, "✓ Вы просмотрели все вакансии по текущим фильтрам")
+        return
 
-    # 4. ЛИСТАНИЕ ВПЕРЕД (Срабатывает при клике на "Далее", "Лайк" или "Скип")
-    if (
-        callback.data == "next_vacancy"
-        or callback.data.startswith("like_")
-        or callback.data.startswith("skip_")
-    ):
-        next_index = current_index + 1
-        current_api_page = user_data.get("api_page", 0)
-
-        # Цикл поиска следующей подходящей вакансии
-        while True:
-            # Если закончились вакансии на текущей странице, качаем следующую с HH
-            if next_index >= len(vacancies):
-                current_api_page += 1
-                await callback.answer("Загружаю следующую страницу... 🔄")
-
-                params = await filters_to_params_hh_api(
-                    tg_id, session, page=current_api_page
-                )
-                response = await HHAPI.search_vacancies(
-                    params,
-                    config.access_token.access_token,
-                    session,
-                    http_session,
-                    tg_id,
-                )
-                new_vacancies = response.get("items", [])
-
-                if not new_vacancies:
-
-                    
-                    # Красивая инлайн-кнопка
-                    inline_keyboard = InlineKeyboardMarkup(
-                        inline_keyboard=[
-                            [
-                                InlineKeyboardButton(
-                                    text="✅️ Да",
-                                    callback_data="agree_for_more_vac",
-                                ),
-                                InlineKeyboardButton(
-                                    text="❌️ Нет",
-                                    callback_data="disagree_for_more_vac",
-                                ),
-                            ]
-                        ]
-                    )
-                    
-
-
-                    await callback.message.answer(
-                        "🎉 Вы просмотрели абсолютно все вакансии по вашему стеку!" + '\n' + "Хотите расширить фильтры для поиска?", reply_markup=inline_keyboard
-                    )
-
-
-
-                    await state.clear()
-                    return
-
-                # Фильтруем новую страницу по стеку
-                filtered_new = []
-                for vac in new_vacancies:
-                    score = await HHAPI.personalize_score_safe(
-                        vac,
-                        user.skills or [],
-                        user.disliked or [],
-                        user.liked or [],
-                        user_filters=user_filters,
-                    )
-                    if score != -999:
-                        vac["calculated_score"] = score
-                        filtered_new.append(vac)
-
-                if not filtered_new:
-                    # Если вся страница отсеялась, шагаем по циклу дальше качать следующую страницу HH
-                    next_index = 0
-                    vacancies = []
-                    continue
-
-                filtered_new.sort(
-                    key=lambda x: x.get("calculated_score", 0), reverse=True
-                )
-                vacancies = filtered_new
-                next_index = 0
-                await state.update_data(vacancies=vacancies, api_page=current_api_page)
-
-            # Берем карточку-кандидата для проверки
-            candidate_vac = vacancies[next_index]
-            await session.refresh(user, attribute_names=["skills", "disliked", "liked"])
-
-            # Считаем актуальный скоринг ПЕРЕД рендером
-            score = await HHAPI.personalize_score_safe(
-                candidate_vac,
-                user.skills or [],
-                user.disliked or [],
-                user.liked or [],
-                user_filters=user_filters,
-            )
-
-            # Если на лету из-за смены фильтра вакансия перестала проходить порог стека, скипаем её автоматом
-            if score == -999:
-                next_index += 1
-                continue
-
-            candidate_vac["calculated_score"] = score
-            break
-
-        # Записываем обновленные индексы и рендерим
-        await state.update_data(current_index=next_index, vacancies=vacancies)
-        await render_vacancy_card(
-            callback.message, state, session, http_session, next_index, vacancies
-        )
-    else:
-        # Для неизвестных колбэков просто гасим часики
-        await callback.answer()
-
-
-
-@router.callback_query(lambda c: c.data == "agree_for_more_vac")
-async def more_vacancies(
-    callback: CallbackQuery,
-    state: FSMContext,
-    session: AsyncSession,
-) -> None:
-    await callback.answer(text="будующий функционал")
-
-@router.callback_query(lambda c: c.data == "disagree_for_more_vac")
-async def back_to_main_menu(
-    callback: CallbackQuery,
-    state: FSMContext,
-    session: AsyncSession,
-) -> None:
-        from bot.services.main_menu import send_main_menu
-
-        await callback.answer("Возврат в меню")
-        await state.clear()
-        await send_main_menu(event=callback, edit=True, session=session)
-
+    await render_vacancy_card(message, state, index, vacancies)
+    await state.update_data(api_page=page, last_seen_index=max(index, data.get("last_seen_index", index)))

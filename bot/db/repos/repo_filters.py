@@ -38,7 +38,7 @@ async def save_filters(session: AsyncSession, new_filters: dict, tg_id: int) -> 
 
 
 
-    if user_skills:
+    if user is not None:
         user.skills = user_skills
 
 

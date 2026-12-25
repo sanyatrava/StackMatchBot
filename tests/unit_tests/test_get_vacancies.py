@@ -1,3 +1,7 @@
+import os
+
+import pytest
+
 from unittest.mock import MagicMock
 
 from aiogram.types import Message, User
@@ -5,6 +9,11 @@ from aiogram.types import Message, User
 from bot.config import load_config
 from bot.db.database import Async_Fabric_Session
 from bot.services.to_hhApi import HHAPI, filters_to_params_hh_api
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("RUN_INTEGRATION_TESTS"),
+    reason="Live hh.ru and database checks are opt-in",
+)
 
 config = load_config()
 

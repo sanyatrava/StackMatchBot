@@ -1,4 +1,5 @@
 import traceback
+from html import escape
 
 import structlog
 from aiogram import F, Router
@@ -10,7 +11,6 @@ from aiogram.types import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from bot.db.models import *
 from bot.db.repos.repo_vacancies import add_vacancy_action
 from bot.db.repos.rpeo_notifications import (
     del_top5_vaca_in_notification,
@@ -29,9 +29,6 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
 
         top5_vacs = await get_top5_vaca_in_notification(session, tg_id)
 
-        print(" в колбэке вакансии ")
-        print(top5_vacs)
-
         if not top5_vacs:
             logger.info("!!Ошибка!!", tg_id=tg_id, Command="show_daily_top")
             traceback.print_exc()
@@ -43,16 +40,21 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
 
         # 2. Перебираем вакансии и отправляем каждую ОТДЕЛЬНЫМ сообщением
         for index, vac in enumerate(top5_vacs, start=1):
-            title = vac.get("name")
-            url = vac.get("alternate_url")
+            title = escape(str(vac.get("name") or "Без названия"))
+            url = escape(str(vac.get("alternate_url") or "https://hh.ru"), quote=True)
+            published_at = escape(str(vac.get("published_at") or "")[:10])
+
+            percent = vac.get("calculated_score")
+            rating_text = f"{percent}%" if isinstance(percent, int) and 0 <= percent <= 100 else "недостаточно данных"
 
             # Красивая мини-карточка для каждой вакансии
             html_content = (
                 f"<h1>💼 Вакансия №{index}</h1>"
                 f"<hr>"
                 f"<p><b>Название:</b> <a href='{url}'>{title}</a></p>"
+                f"<p>Рейтинг соответствия: {rating_text}</p>"
                 f"<br>"
-                f"<footer>Опубликовано: {vac.get('published_at')[:10]}</footer>"
+                f"<footer>Опубликовано: {published_at or 'дата не указана'}</footer>"
             )
 
             rich_message = InputRichMessage(html=html_content)
@@ -60,7 +62,7 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
             # Кнопка удаления, привязанная к ID конкретной вакансии
             keyboard = InlineKeyboardMarkup(
                 inline_keyboard=[
-                    [InlineKeyboardButton(text="🚀 Перейти к вакансии", url=url)]
+                    [InlineKeyboardButton(text="🚀 Перейти к вакансии", url=str(vac.get("alternate_url") or "https://hh.ru"))]
                 ]
             )
 
@@ -72,4 +74,4 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
 
     except Exception:
         traceback.print_exc()
-        await message.answer("❌ Произошла ошибка при загрузке истории.")
+        await message.answer("Произошла ошибка при загрузке истории")

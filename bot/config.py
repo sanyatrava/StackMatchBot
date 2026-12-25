@@ -1,5 +1,7 @@
+import os
 import tomllib
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass
@@ -38,7 +40,16 @@ class Config:
 
 
 def load_config() -> Config:
-    with open("settings.toml", "rb") as f:
+    configured_path = os.getenv("STACKMATCH_SETTINGS")
+    settings_path = Path(configured_path) if configured_path else Path("settings.toml")
+    if not settings_path.exists():
+        settings_path = Path(__file__).resolve().parents[1] / "settings.toml"
+    if not settings_path.exists():
+        raise FileNotFoundError(
+            "Файл settings.toml не найден. Скопируйте settings.example.toml в settings.toml "
+            "или задайте STACKMATCH_SETTINGS"
+        )
+    with settings_path.open("rb") as f:
         data = tomllib.load(f)
     return Config(
         bot=BotConfig(token=data["bot"]["token"]),

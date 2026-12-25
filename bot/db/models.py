@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    JSON,
     String,
     UniqueConstraint,
     false,
@@ -19,6 +20,10 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
     pass
+
+
+# В production используется JSONB. Для тестов на SQLite нужен совместимый JSON.
+JSON_DATA = JSONB().with_variant(JSON(), "sqlite")
 
 
 class User(Base):
@@ -41,13 +46,13 @@ class User(Base):
     )
 
     skills: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
     liked: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
     disliked: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
 
     filter: Mapped[Optional["Filter_HH"]] = relationship(
@@ -60,7 +65,7 @@ class User_notification(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
-    # ForeignKey идёт ВТОРЫМ аргументом mapped_column, тип колонки — первым
+    # ForeignKey идёт ВТОРЫМ аргументом mapped_column, тип колонки - первым
     tg_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("users.tg_id", ondelete="CASCADE", name="fk_user_notification_tg_id"),
@@ -70,7 +75,7 @@ class User_notification(Base):
     vacancy_id: Mapped[str] = mapped_column(String(124), nullable=False)
 
     vacancy_data: Mapped[dict] = mapped_column(
-        JSONB, server_default=text("'{}'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'{}'"), nullable=True
     )
 
     sent_at: Mapped[datetime] = mapped_column(
@@ -100,7 +105,7 @@ class Filter_HH(Base):
     )
 
     filters: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+        JSON_DATA, nullable=False, server_default=text("'{}'")
     )
     user: Mapped["User"] = relationship(back_populates="filter", uselist=False)
 
@@ -122,6 +127,9 @@ class VacancyAction(Base):
 
     vacancy_title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     vacancy_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    vacancy_data: Mapped[dict | None] = mapped_column(
+        JSON_DATA, nullable=True, server_default=text("'{}'")
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
