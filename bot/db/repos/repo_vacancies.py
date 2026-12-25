@@ -3,6 +3,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.db.models import ActionType, User, VacancyAction
+from bot.domain.vacancy_rating import Reaction, vacancy_skills
 
 logger = structlog.get_logger(__name__)
 
@@ -53,13 +54,18 @@ async def add_vacancy_action(
         raise ValueError(f"Неизвестное действие с вакансией: {action!r}") from None
 
     try:
+        vacancy_data = _compact_vacancy(vacancy)
+        # История должна содержать навыки даже для старых вызовов с отдельным списком.
+        if key_skills and not vacancy_data.get("key_skills"):
+            vacancy_data["key_skills"] = [{"name": skill} for skill in key_skills if skill]
+
         new_action = VacancyAction(
             user_id=db_user.id,
             vacancy_id=str(vacancy.get("id")),
             action=db_action,
             vacancy_title=vacancy.get("name"),
             vacancy_url=vacancy.get("alternate_url"),
-            vacancy_data=_compact_vacancy(vacancy),
+            vacancy_data=vacancy_data,
         )
         session.add(new_action)
 
@@ -86,9 +92,26 @@ async def add_vacancy_action(
         return False
 
 
+async def get_rating_reactions(session: AsyncSession, tg_id: int) -> tuple[Reaction, ...]:
+    """Читает последние 200 реакций пользователя, не включая простой просмотр"""
+    query = (
+        select(VacancyAction)
+        .join(User, User.id == VacancyAction.user_id)
+        .where(User.tg_id == tg_id, VacancyAction.action.in_((ActionType.LIKE, ActionType.SKIP)))
+        .order_by(VacancyAction.created_at.desc(), VacancyAction.id.desc())
+        .limit(200)
+    )
+    actions = (await session.execute(query)).scalars().all()
+    return tuple(
+        Reaction(action.vacancy_id, action.action.value, vacancy_skills(action.vacancy_data or {}),
+                 action.created_at)
+        for action in actions
+    )
+
+
 async def get_viewed_vacancy_ids(session: AsyncSession, tg_id: int) -> set[str]:
     """
-    Возвращает множество (set) всех ID вакансий, которые пользователь уже лайкнул или скрыл.
+    Возвращает множество (set) всех ID вакансий, которые пользователь уже лайкнул или скрыл
     """
     # Сначала находим внутренний ID пользователя по его tg_id
     user_stmt = select(User.id).where(User.tg_id == tg_id)

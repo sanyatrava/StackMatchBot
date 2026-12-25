@@ -10,11 +10,13 @@ from aiogram.types import InputRichMessage, Message, ReplyKeyboardMarkup
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import load_config
-from bot.db.repos.repo_filters import get_user_filters
-from bot.db.repos.repo_user import get_user, save_user
+from bot.db.repos.repo_user import save_user
 from bot.db.repos.repo_vacancies import add_vacancy_action
 from bot.services.navigation import MENU, delete_message, remember_screen, reply_keyboard
 from bot.services.to_hhApi import HHAPI, filters_to_params_hh_api
+from bot.services.vacancy_ranking import (
+    calculate_rating, load_details, load_rating_profile, rank_candidates,
+)
 
 config = load_config()
 logger = structlog.get_logger(__name__)
@@ -38,12 +40,11 @@ def get_vacancy_keyboard() -> ReplyKeyboardMarkup:
 
 
 async def render_vacancy_card(
-    message: Message, state: FSMContext, http_session: aiohttp.ClientSession,
-    target_index: int, vacancies: list,
+    message: Message, state: FSMContext, target_index: int, vacancies: list,
 ):
     current_vac = vacancies[target_index]
     vac_data = await HHAPI.format_vacancies(
-        current_vac, score=current_vac.get("calculated_score", 0), http_session=http_session
+        current_vac, score=current_vac.get("calculated_score")
     )
     page_info = f"Вакансия {target_index + 1} из {len(vacancies)}"
     url = escape(str(vac_data.get("url") or "https://hh.ru"), quote=True)
@@ -60,26 +61,36 @@ async def render_vacancy_card(
     return sent
 
 
-async def _calculate_score(vacancy: dict, user, user_filters: dict) -> int:
-    """Пересчитывает рейтинг по актуальным данным пользователя"""
-    score = await HHAPI.personalize_score_safe(
-        vacancy, user.skills or [], user.disliked or [], user.liked or [],
-        user_filters=user_filters,
-    )
-    vacancy["calculated_score"] = score
-    return score
-
-
-async def _load_page(session, http_session, tg_id, page, user, user_filters):
+async def _load_page(session, http_session, tg_id, page, profile):
     """Загружает страницу и сортирует вакансии по рейтингу"""
     params = await filters_to_params_hh_api(tg_id, session, page=page)
     response = await HHAPI.search_vacancies(
         params, config.access_token.access_token, session, http_session, tg_id,
     )
     items = response.get("items", [])
-    matches = [vac for vac in items if await _calculate_score(vac, user, user_filters) != -999]
-    matches.sort(key=lambda vac: vac["calculated_score"], reverse=True)
-    return items, matches
+    return rank_candidates(items, profile)
+
+
+async def _next_matching(session, http_session, tg_id, page, profile,
+                         vacancies, index):
+    """Ищет следующую подходящую вакансию и считает рейтинг по полным данным"""
+    while True:
+        if index >= len(vacancies):
+            page += 1
+            items = await _load_page(session, http_session, tg_id, page, profile)
+            if not items:
+                return None, page
+            known_ids = {str(vac["id"]) for vac in vacancies}
+            vacancies.extend(vac for vac in items if str(vac["id"]) not in known_ids)
+            if index >= len(vacancies):
+                continue
+
+        vacancy = vacancies[index]
+        await load_details(vacancy, http_session)
+        if calculate_rating(vacancy, profile).eligible:
+            return index, page
+        # Не оставляем отклонённую строгим фильтром карточку в истории
+        vacancies.pop(index)
 
 
 async def _finish(message: Message, state: FSMContext, text: str):
@@ -97,14 +108,16 @@ async def finder(
     try:
         tg_id = tg_id or message.from_user.id
         await save_user(session, tg_id)
-        user_filters = await get_user_filters(session, tg_id) or {}
-        user = await get_user(session, tg_id)
-        _, vacancies = await _load_page(session, http_session, tg_id, 0, user, user_filters)
-        if not vacancies:
+        profile = await load_rating_profile(session, tg_id)
+        vacancies = await _load_page(session, http_session, tg_id, 0, profile)
+        index, page = await _next_matching(
+            session, http_session, tg_id, 0, profile, vacancies, 0,
+        ) if vacancies else (None, 0)
+        if index is None:
             await _finish(message, state, "🔎 По вашим фильтрам ничего не найдено\nПопробуйте изменить настройки поиска")
             return
-        await render_vacancy_card(message, state, http_session, 0, vacancies)
-        await state.update_data(api_page=0)
+        await render_vacancy_card(message, state, index, vacancies)
+        await state.update_data(api_page=page, last_seen_index=index)
         await state.set_state(VacancySearch.browsing)
     except Exception:
         logger.exception("Ошибка при запуске поиска вакансий")
@@ -133,47 +146,36 @@ async def process_vacancy_action(
         await _finish(message, state, "Лента закончилась")
         return
 
-    user_filters = await get_user_filters(session, tg_id) or {}
-    user = await get_user(session, tg_id)
+    profile = await load_rating_profile(session, tg_id)
 
     if action == PREV:
         if index == 0:
             await delete_message(message.bot, message.chat.id, message.message_id)
             return
         index -= 1
-        await _calculate_score(vacancies[index], user, user_filters)
-        await render_vacancy_card(message, state, http_session, index, vacancies)
+        await load_details(vacancies[index], http_session)
+        calculate_rating(vacancies[index], profile)
+        await render_vacancy_card(message, state, index, vacancies)
         return
 
     if action in {LIKE, SKIP}:
         current = vacancies[index]
-        full_data = await HHAPI.full_vacancy_id(
-            current["id"], config.access_token.access_token, http_session,
-        )
-        saved = {**current, **full_data}
-        skills = await HHAPI.get_key_skills(full_data.get("key_skills", []))
-        await add_vacancy_action(session, tg_id, saved, "like" if action == LIKE else "skip", skills)
-        await session.refresh(user, attribute_names=["skills", "disliked", "liked"])
+        await load_details(current, http_session)
+        skills = await HHAPI.get_key_skills(current.get("key_skills") or [])
+        saved = await add_vacancy_action(session, tg_id, current, "like" if action == LIKE else "skip", skills)
+        if saved:
+            profile = await load_rating_profile(session, tg_id)
+            # Не меняем порядок уже показанных карточек, чтобы «Назад» работал предсказуемо
+            last_seen = max(index, data.get("last_seen_index", index))
+            vacancies[last_seen + 1:] = rank_candidates(vacancies[last_seen + 1:], profile)
 
-    index += 1
-    page = data.get("api_page", 0)
-    while True:
-        if index >= len(vacancies):
-            page += 1
-            items, matches = await _load_page(session, http_session, tg_id, page, user, user_filters)
-            if not items:
-                await _finish(message, state, "✓ Вы просмотрели все вакансии по текущим фильтрам")
-                return
-            # Сохраняем предыдущие страницы, чтобы кнопка «Назад» работала и после подгрузки.
-            known_ids = {str(vac["id"]) for vac in vacancies}
-            vacancies.extend(vac for vac in matches if str(vac["id"]) not in known_ids)
-            if index >= len(vacancies):
-                continue
+    index, page = await _next_matching(
+        session, http_session, tg_id, data.get("api_page", 0), profile,
+        vacancies, index + 1,
+    )
+    if index is None:
+        await _finish(message, state, "✓ Вы просмотрели все вакансии по текущим фильтрам")
+        return
 
-        score = await _calculate_score(vacancies[index], user, user_filters)
-        if score != -999:
-            break
-        index += 1
-
-    await render_vacancy_card(message, state, http_session, index, vacancies)
-    await state.update_data(api_page=page)
+    await render_vacancy_card(message, state, index, vacancies)
+    await state.update_data(api_page=page, last_seen_index=max(index, data.get("last_seen_index", index)))

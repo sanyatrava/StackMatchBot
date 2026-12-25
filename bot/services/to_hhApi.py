@@ -61,7 +61,7 @@ class HHAPI:
 
     @staticmethod
     async def format_vacancies(
-        vac: dict, score: int = 0, http_session: aiohttp.ClientSession = None
+        vac: dict, score: int | None = None, http_session: aiohttp.ClientSession = None
     ) -> dict:
         id_vac = vac.get("id")
 
@@ -76,49 +76,40 @@ class HHAPI:
         ).strip()
         if snippet_text:
             clean_description = HHAPI.clean_html(snippet_text)
-        if id_vac and http_session:
+        if id_vac and http_session and not vac.get("_details_loaded"):
             try:
-                full_data = await HHAPI.full_vacancy_id(
+                full_data = {**vac, **await HHAPI.full_vacancy_id(
                     id_vac, config.access_token.access_token, http_session
-                )
-                full_description = HHAPI.clean_html(full_data.get("description", ""))
-                if full_description:
-                    clean_description = full_description
-                salary_data = vac.get("salary")
-                salary_str = "не указана"
-                if salary_data:
-                    sal_from = (
-                        f"от {salary_data.get('from')}" if salary_data.get("from") else ""
-                    )
-                    sal_to = f"до {salary_data.get('to')}" if salary_data.get("to") else ""
-                    salary_str = (
-                        f"{sal_from} {sal_to} {salary_data.get('currency', '')}".strip()
-                    )
-
-                it_badge = (
-                    " <mark>IT</mark>"
-                    if vac.get("employer", {}).get("accredited_it_employer")
-                    else ""
-                )
-                raw_skills = full_data.get("key_skills", [])
-                key_skills_list = [item.get("name") for item in raw_skills if item.get("name")]
-
-                if key_skills_list:
-                    skills_text = ", ".join(
-                        [f"<code>{html.escape(str(skill))}</code>" for skill in key_skills_list]
-                    )
-                else:
-                    skills_text = "<i>не указаны</i>"
-
+                )}
             except Exception:
-                clean_description = "Не удалось подгрузить полное описание вакансии"
+                logger.warning("Не удалось загрузить описание вакансии", vacancy_id=id_vac)
+
+        full_description = HHAPI.clean_html(full_data.get("description") or "")
+        if full_description:
+            clean_description = full_description
+        salary_data = full_data.get("salary")
+        if salary_data:
+            sal_from = f"от {salary_data['from']}" if salary_data.get("from") else ""
+            sal_to = f"до {salary_data['to']}" if salary_data.get("to") else ""
+            salary_str = f"{sal_from} {sal_to} {salary_data.get('currency', '')}".strip()
+
+        it_badge = " <mark>IT</mark>" if (full_data.get("employer") or {}).get(
+            "accredited_it_employer"
+        ) else ""
+        raw_skills = full_data.get("key_skills") or []
+        key_skills_list = [item["name"] for item in raw_skills if item.get("name")]
+        if key_skills_list:
+            skills_text = ", ".join(
+                f"<code>{html.escape(str(skill))}</code>" for skill in key_skills_list
+            )
 
         # Собираем современный ИТ-шаблон с поддержкой тегов раскрытия <details>
         title = html.escape(str(vac.get("name") or "Без названия"))
-        company = html.escape(str(vac.get("employer", {}).get("name") or "Не указана"))
-        area = html.escape(str(vac.get("area", {}).get("name") or "Не указан"))
-        experience = html.escape(str(vac.get("experience", {}).get("name") or "Не указан"))
+        company = html.escape(str((vac.get("employer") or {}).get("name") or "Не указана"))
+        area = html.escape(str((vac.get("area") or {}).get("name") or "Не указан"))
+        experience = html.escape(str((vac.get("experience") or {}).get("name") or "Не указан"))
         description = html.escape(clean_description)
+        rating_text = f"{score}%" if score is not None else "недостаточно данных"
         html_content = (
             f"<h1>💼 {title}</h1>"
             f"<hr>"
@@ -131,7 +122,7 @@ class HHAPI:
             f"<p>{description}</p>"
             f"</details>"
             f"<p><b>Ключевые навыки:</b> {skills_text}</p>"
-            f"<footer>{'🟢' if score > 0 else '🔴' if score < 0 else '⚪'} Рейтинг соответствия: {score:+d}</footer>"
+            f"<footer>Рейтинг соответствия: {rating_text}</footer>"
         )
 
         return {
@@ -140,78 +131,6 @@ class HHAPI:
             "url": vac.get("alternate_url"),
             "html_content": html_content,
         }
-
-    @staticmethod
-    async def personalize_score_safe(
-        vacancy: dict,
-        user_skills: list,
-        user_disliked: list,
-        user_liked: list,
-        user_filters: dict = None,
-    ) -> int:
-        """
-        ИТ-скоринг вакансии на основе key_skills и текста.
-        Если включен тумблер stack_strict и совпало < 50% стека, возвращает -999 для отсечения
-        """
-        score = 0
-        user_filters = user_filters or {}
-
-        # 1. Получаем реальные навыки вакансии (из key_skills)
-        raw_skills = vacancy.get("key_skills", []) or []
-        vac_skills = [
-            str(item.get("name", "")).strip().lower()
-            for item in raw_skills
-            if item.get("name")
-        ]
-
-        # Собираем текст названия и описания для поиска технологий
-        vac_name_lower = str(vacancy.get("name", "")).lower()
-        vac_desc_lower = str(vacancy.get("description", "")).lower()
-        full_vac_text = f"{vac_name_lower} {vac_desc_lower}"
-
-        # 2. ПРОВЕРКА НА 50%+ СОВПАДЕНИЕ СТЕКА (Используем правильные ключи из фильтров: "stack" и "stack_strict")
-        user_tech_stack = user_filters.get("user_tech_stack") or user_filters.get("stack", [])
-        strict_stack_filter = user_filters.get("strict_stack_filter", user_filters.get("stack_strict", False))
-
-        if user_tech_stack:
-            matched_count = 0
-            for tech in user_tech_stack:
-                tech_lower = tech.lower()
-
-                # Ищем технологию сначала в официальных тегах, а если там нет - в самом тексте вакансии
-                if tech_lower in vac_skills or tech_lower in full_vac_text:
-                    matched_count += 1
-
-            # Вычисляем процент совпадения
-            match_percentage = (matched_count / len(user_tech_stack)) * 100
-
-            # Если включен тумблер ЖЕСТКОГО ОТБОРА и совпало меньше половины - бракуем вакансию
-            if strict_stack_filter and match_percentage < 50:
-                return -999  # Секретный маркер для удаления из списка
-
-        # 3. НАЧИСЛЕНИЕ БАЛЛОВ ЗА СТЕК
-        if user_tech_stack:
-            for tech in user_tech_stack:
-                tech_lower = tech.lower()
-                if tech_lower in vac_skills:
-                    score += 10
-                elif tech_lower in full_vac_text:
-                    score += 5  # чуть меньше, если совпало просто в тексте
-
-        # 4. СКОРИНГ НА ОСНОВЕ ИСТОРИИ ЛАЙКОВ/ДИЗЛАЙКОВ
-        for skill in user_skills or []:
-            if skill.lower() in vac_skills or skill.lower() in full_vac_text:
-                score += 5
-
-        for liked in user_liked or []:
-            if liked.lower() in vac_skills or liked.lower() in full_vac_text:
-                score += 2
-
-        for disliked in user_disliked or []:
-            if disliked.lower() in vac_skills or disliked.lower() in full_vac_text:
-                score -= 10  # Жестко опускаем вниз за дизлайкнутый стек
-
-        return score
 
     @staticmethod
     async def search_vacancies(

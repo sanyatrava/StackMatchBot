@@ -10,10 +10,10 @@ from aiogram.types import (
 
 from bot.config import load_config
 from bot.db.database import Async_Fabric_Session
-from bot.db.repos.repo_filters import get_user_filters
-from bot.db.repos.repo_user import get_all_user_ids, get_user
+from bot.db.repos.repo_user import get_all_user_ids
 from bot.db.repos.rpeo_notifications import add_top5_vaca_in_notification
 from bot.services.to_hhApi import HHAPI, filters_to_params_hh_api
+from bot.services.vacancy_ranking import load_rating_profile, select_daily_vacancies
 
 logger = structlog.get_logger(__name__)
 
@@ -33,11 +33,9 @@ async def check_vacancies(bot: Bot, http_session: aiohttp.ClientSession) -> list
 
         for tg_id in users_ids:
             try:
-                user = await get_user(bot_session, tg_id)
+                profile = await load_rating_profile(bot_session, tg_id)
 
-                filters = await get_user_filters(bot_session, tg_id)
-
-                if not filters:
+                if not profile.filters.active_count and not any(reaction.skills for reaction in profile.reactions):
                     continue
 
                 params = await filters_to_params_hh_api(tg_id, bot_session)
@@ -55,19 +53,7 @@ async def check_vacancies(bot: Bot, http_session: aiohttp.ClientSession) -> list
                 if not vacs:
                     continue
 
-                scored_vacancies = []
-                for vac in vacs:
-                    score = await HHAPI.personalize_score_safe(
-                        vac, user.skills, user.disliked, user.liked
-                    )
-                    scored_vacancies.append((score, vac))
-
-                scored_vacancies.sort(key=lambda x: x[0], reverse=True)
-
-                top_5_scored = scored_vacancies[:5]
-
-                # список
-                top5_vac = [item[1] for item in top_5_scored]
+                top5_vac = await select_daily_vacancies(vacs, profile, http_session)
 
                 # отправка уведомления пользователю
                 if top5_vac:
@@ -75,7 +61,7 @@ async def check_vacancies(bot: Bot, http_session: aiohttp.ClientSession) -> list
                         "📌 <b>Ежедневный подбор</b>\n\n"
                         "<blockquote>"
                         "Я проанализировал свежие обновления на HeadHunter "
-                        "и нашёл <b>5 вакансий</b>, подходящих под ваши фильтры"
+                        f"и нашёл <b>{len(top5_vac)}</b> подходящих вакансий"
                         "</blockquote>"
                     )
 

@@ -24,3 +24,6 @@ async def test_format_vacancies():
     result = await HHAPI.format_vacancies(vac, score=5)
     assert result["name"] == "Dev"
     assert "Python" in result["html_content"]
+    assert "Рейтинг соответствия: 5%" in result["html_content"]
+    unknown = await HHAPI.format_vacancies(vac)
+    assert "Рейтинг соответствия: недостаточно данных" in unknown["html_content"]

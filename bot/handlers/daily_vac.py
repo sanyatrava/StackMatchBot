@@ -44,11 +44,15 @@ async def send_top5_daily_vac(callback: CallbackQuery, session: AsyncSession):
             url = escape(str(vac.get("alternate_url") or "https://hh.ru"), quote=True)
             published_at = escape(str(vac.get("published_at") or "")[:10])
 
+            percent = vac.get("calculated_score")
+            rating_text = f"{percent}%" if isinstance(percent, int) and 0 <= percent <= 100 else "недостаточно данных"
+
             # Красивая мини-карточка для каждой вакансии
             html_content = (
                 f"<h1>💼 Вакансия №{index}</h1>"
                 f"<hr>"
                 f"<p><b>Название:</b> <a href='{url}'>{title}</a></p>"
+                f"<p>Рейтинг соответствия: {rating_text}</p>"
                 f"<br>"
                 f"<footer>Опубликовано: {published_at or 'дата не указана'}</footer>"
             )
