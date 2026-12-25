@@ -117,10 +117,12 @@ class HHAPI:
             f"<p>💰 <b>Зарплата:</b> {salary_str}</p>"
             f"<p>📍 <b>Город:</b> {area}</p>"
             f"<p><b>Опыт:</b> {experience}</p>"
+            f"<blockquote>"
             f"<details>"
-            f"<summary><b>Показать полное описание</b></summary>"
+            f"<summary><b>Описание</b></summary>"
             f"<p>{description}</p>"
             f"</details>"
+            f"</blockquote>"
             f"<p><b>Ключевые навыки:</b> {skills_text}</p>"
             f"<footer>Рейтинг соответствия: {rating_text}</footer>"
         )
