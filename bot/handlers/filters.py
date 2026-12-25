@@ -441,6 +441,7 @@ async def show_filters(
     session: AsyncSession,
     tg_id: int | None = None,
     http_session: aiohttp.ClientSession | None = None,
+    initial_view: str = "dashboard",
 ):
     """Точка входа. Сигнатура совместима со старой (главное меню вызывает её с tg_id)."""
     if tg_id is None:
@@ -463,7 +464,11 @@ async def show_filters(
         tg_id,
         http_session,
     )
-    await dashboard(ctx)
+    if initial_view == "presets":
+        text, kb = build_presets_view()
+        await _render(ctx, text, kb)
+    else:
+        await dashboard(ctx)
 
 
 @router.callback_query(FilterCB.filter(F.a == "home"))

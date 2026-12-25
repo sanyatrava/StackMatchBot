@@ -1,3 +1,12 @@
+import os
+from pathlib import Path
+
+# Tests must not depend on a developer's untracked settings.toml.
+os.environ.setdefault(
+    "STACKMATCH_SETTINGS",
+    str(Path(__file__).resolve().parents[1] / "settings.example.toml"),
+)
+
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine

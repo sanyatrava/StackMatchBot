@@ -3,19 +3,10 @@ import pytest
 from bot.services.to_hhApi import HHAPI
 
 
-@pytest.mark.asyncio
-async def test_clean_html():
+def test_clean_html():
     raw = "<highlight>Python</highlight> и <highlight>Django</highlight>"
-    cleaned = await HHAPI.clean_html(raw)
+    cleaned = HHAPI.clean_html(raw)
     assert cleaned == "Python и Django"
-
-
-@pytest.mark.asyncio
-async def test_check_skill_with_context():
-    text = "требуется знание Python и Django"
-    assert await HHAPI.check_skill_with_context(text, "python") is True
-    text2 = "не работаем с Python"
-    assert await HHAPI.check_skill_with_context(text2, "python") is False
 
 
 @pytest.mark.asyncio

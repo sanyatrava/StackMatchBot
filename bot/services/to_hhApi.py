@@ -1,3 +1,4 @@
+import html
 import re
 from typing import Any
 import structlog
@@ -5,7 +6,6 @@ import aiohttp
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.config import load_config
-from bot.db.models import *
 from bot.db.repos.repo_filters import get_user_filters
 from bot.db.repos.repo_vacancies import get_viewed_vacancy_ids
 from bot.domain.search_filters import SearchFilters
@@ -65,7 +65,18 @@ class HHAPI:
     ) -> dict:
         id_vac = vac.get("id")
 
-        clean_description = "Описание загружается..."
+        clean_description = "Описание пока недоступно."
+        salary_str = "не указана"
+        it_badge = ""
+        skills_text = "<i>не указаны</i>"
+        score_color = "🟢" if score > 0 else ("🔴" if score < 0 else "⚪️")
+        full_data = vac
+        snippet = vac.get("snippet") or {}
+        snippet_text = " ".join(
+            str(snippet.get(key) or "") for key in ("requirement", "responsibility")
+        ).strip()
+        if snippet_text:
+            clean_description = HHAPI.clean_html(snippet_text)
         if id_vac and http_session:
             try:
                 full_data = await HHAPI.full_vacancy_id(
@@ -95,7 +106,7 @@ class HHAPI:
 
                 if key_skills_list:
                     skills_text = ", ".join(
-                        [f"<code>{skill}</code>" for skill in key_skills_list]
+                        [f"<code>{html.escape(str(skill))}</code>" for skill in key_skills_list]
                     )
                 else:
                     skills_text = "<i>не указаны</i>"
@@ -104,27 +115,33 @@ class HHAPI:
                 clean_description = "Не удалось подгрузить полное описание вакансии."
 
         # Собираем современный ИТ-шаблон с поддержкой тегов раскрытия <details>
+        title = html.escape(str(vac.get("name") or "Без названия"))
+        company = html.escape(str(vac.get("employer", {}).get("name") or "Не указана"))
+        area = html.escape(str(vac.get("area", {}).get("name") or "Не указан"))
+        experience = html.escape(str(vac.get("experience", {}).get("name") or "Не указан"))
+        description = html.escape(clean_description)
+        url = html.escape(str(vac.get("alternate_url") or "https://hh.ru"), quote=True)
         html_content = (
-            f"<h1>💼 {vac.get('name')}</h1>"
+            f"<h1>💼 {title}</h1>"
             f"<hr>"
-            f"<p>🏢 <b>Компания:</b> {vac.get('employer', {}).get('name')}{it_badge}</p>"
+            f"<p>🏢 <b>Компания:</b> {company}{it_badge}</p>"
             f"<p>💰 <b>Зарплата:</b> {salary_str}</p>"
-            f"<p>📍 <b>Город:</b> {vac.get('area', {}).get('name')}</p>"
-            f"<p>⏳ <b>Опыт:</b> {vac.get('experience', {}).get('name', 'не указан')}</p>"
+            f"<p>📍 <b>Город:</b> {area}</p>"
+            f"<p>⏳ <b>Опыт:</b> {experience}</p>"
             f"<br>"
             f"<details>"
             f"  <summary><b>📝 Показать полное описание вакансии</b></summary>"
-            f"  <p><blockquote>{clean_description}</blockquote></p>"
+            f"  <p><blockquote>{description}</blockquote></p>"
             f"</details>"
             f"<br>"
             f"<p>🛠 <b>Ключевые навыки:</b> {skills_text}</p>"
             f"<br>"
-            f"<p>🔗 <a href='{vac.get('alternate_url')}'>Открыть вакансию на HH.ru</a></p>"
+            f"<p>🔗 <a href='{url}'>Открыть вакансию на HH.ru</a></p>"
             f"<br>"
             f"<footer>{score_color} Рейтинг соответствия: {score:+d}</footer>"
         )
 
-        return {"id_vac": id_vac, "html_content": html_content}
+        return {"id_vac": id_vac, "name": vac.get("name"), "url": vac.get("alternate_url"), "html_content": html_content}
 
     @staticmethod
     async def personalize_score_safe(
@@ -155,8 +172,8 @@ class HHAPI:
         full_vac_text = f"{vac_name_lower} {vac_desc_lower}"
 
         # 2. ПРОВЕРКА НА 50%+ СОВПАДЕНИЕ СТЕКА (Используем правильные ключи из фильтров: "stack" и "stack_strict")
-        user_tech_stack = user_filters.get("stack", [])
-        strict_stack_filter = user_filters.get("stack_strict", False)
+        user_tech_stack = user_filters.get("user_tech_stack") or user_filters.get("stack", [])
+        strict_stack_filter = user_filters.get("strict_stack_filter", user_filters.get("stack_strict", False))
 
         if user_tech_stack:
             matched_count = 0

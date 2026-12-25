@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,10 +11,13 @@ async def save_user(
     tg_id: int,
     username: str | None = None,
     name: str | None = None,
+    last_seen_in_bot: datetime | None = None,
+    created_at: datetime | None = None,
 ) -> User:
-    "Запись нового юзера в БД"
-    from bot.handlers.start_bot import utc_now
-
+    """Create or touch a user without coupling the repository to Telegram handlers."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    last_seen_in_bot = last_seen_in_bot or now
+    created_at = created_at or now
 
     query = select(User).where(User.tg_id == tg_id)
     result = await session.execute(query)
@@ -24,13 +27,13 @@ async def save_user(
         user = User(
             tg_id=tg_id,
             username=username,
-            last_seen_in_bot=utc_now(),
-            created_at=utc_now(),
+            last_seen_in_bot=last_seen_in_bot,
+            created_at=created_at,
             name=name,
         )
         session.add(user)
     else:
-        user.last_seen_in_bot = utc_now()
+        user.last_seen_in_bot = last_seen_in_bot
 
 
     await session.commit()

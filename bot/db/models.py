@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    JSON,
     String,
     UniqueConstraint,
     false,
@@ -19,6 +20,11 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 class Base(DeclarativeBase):
     pass
+
+
+# PostgreSQL uses JSONB in production. SQLite is used by the unit-test suite
+# and has no JSONB compiler, so use its JSON equivalent there.
+JSON_DATA = JSONB().with_variant(JSON(), "sqlite")
 
 
 class User(Base):
@@ -41,13 +47,13 @@ class User(Base):
     )
 
     skills: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
     liked: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
     disliked: Mapped[list[str] | None] = mapped_column(
-        JSONB, server_default=text("'[]'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'[]'"), nullable=True
     )
 
     filter: Mapped[Optional["Filter_HH"]] = relationship(
@@ -70,7 +76,7 @@ class User_notification(Base):
     vacancy_id: Mapped[str] = mapped_column(String(124), nullable=False)
 
     vacancy_data: Mapped[dict] = mapped_column(
-        JSONB, server_default=text("'{}'::jsonb"), nullable=True
+        JSON_DATA, server_default=text("'{}'"), nullable=True
     )
 
     sent_at: Mapped[datetime] = mapped_column(
@@ -100,7 +106,7 @@ class Filter_HH(Base):
     )
 
     filters: Mapped[dict] = mapped_column(
-        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+        JSON_DATA, nullable=False, server_default=text("'{}'")
     )
     user: Mapped["User"] = relationship(back_populates="filter", uselist=False)
 

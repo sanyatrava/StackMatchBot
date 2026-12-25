@@ -1,7 +1,4 @@
-from datetime import UTC, datetime
-
 import aiohttp
-import requests
 import structlog
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
@@ -16,7 +13,6 @@ from bot.db.repos.repo_user import save_user
 from bot.handlers.filters import show_filters
 from bot.handlers.find_vacancies import finder
 from bot.handlers.vac_history import show_all_history_messages
-from bot.services.city_mapper import CityMapper
 from bot.services.main_menu import send_main_menu
 from bot.services.send_daily_vac import check_vacancies
 
@@ -27,31 +23,6 @@ config = load_config()
 
 
 router = Router(name="start")
-
-
-def utc_now() -> str:
-    """Возвращает строку с текущим UTC-временем"""
-    now = datetime.now(UTC)
-    return now.replace(microsecond=0)
-
-
-def build_city_id_map():
-    url = "https://api.hh.ru/areas"
-    response = requests.get(url)
-    data = response.json()
-    city_map = {}
-
-    def recursive_search(areas):
-        for area in areas:
-            # Если у зоны есть вложенные области, значит это регион, а не город
-            if area.get("areas"):
-                recursive_search(area["areas"])
-            else:
-                # Это город, добавляем его в словарь
-                city_map[area["name"].lower()] = area["id"]
-
-    recursive_search(data)
-    return city_map
 
 
 @router.message(CommandStart())
@@ -65,10 +36,7 @@ async def start(message: Message, session: AsyncSession) -> None:
 
     await send_main_menu(message, session, edit=False)
 
-    print(f"utc print dev: {utc_now()}")
-    print(utc_now)
-
-    user = await save_user(
+    await save_user(
         session=session,
         tg_id=message.from_user.id,
         username=message.from_user.username,
@@ -119,7 +87,10 @@ async def callback_open_history(callback: CallbackQuery, session: AsyncSession):
 # Мост для кнопки "Фильтры"
 @router.callback_query(F.data == "menu_open_filters")
 async def callback_open_filters(
-    callback: CallbackQuery, session: AsyncSession, state: FSMContext
+    callback: CallbackQuery,
+    session: AsyncSession,
+    state: FSMContext,
+    http_session: aiohttp.ClientSession,
 ):
     await callback.answer()
 
@@ -128,6 +99,26 @@ async def callback_open_filters(
         state=state,
         session=session,
         tg_id=callback.from_user.id,
+        http_session=http_session,
+    )
+
+
+@router.callback_query(F.data == "menu_quick_it")
+async def callback_quick_it(
+    callback: CallbackQuery,
+    session: AsyncSession,
+    state: FSMContext,
+    http_session: aiohttp.ClientSession,
+):
+    """Открывает пресеты из главного меню, не навязывая IT-фильтр автоматически."""
+    await callback.answer()
+    await show_filters(
+        message=callback.message,
+        state=state,
+        session=session,
+        tg_id=callback.from_user.id,
+        http_session=http_session,
+        initial_view="presets",
     )
 
 

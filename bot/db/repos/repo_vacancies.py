@@ -25,12 +25,10 @@ async def add_vacancy_action(
     if not db_user:
         return False
 
-    if action == "like":
-        db_action = ActionType.LIKE
-    elif action == "view":
-        db_action = ActionType.VIEWED
-    elif action == "skip":
-        db_action = ActionType.SKIP
+    try:
+        db_action = ActionType(action)
+    except ValueError:
+        raise ValueError(f"Unknown vacancy action: {action!r}") from None
 
     try:
         new_action = VacancyAction(
